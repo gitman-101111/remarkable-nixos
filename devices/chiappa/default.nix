@@ -57,10 +57,13 @@ in {
     # of boots, leaving the host-wake GPIO storming and aborting every
     # suspend. Loaded after wlan0 exists instead.
     bluetooth.kernelModule = "btnxpuart";
-    # IW611 combo chip: power.nix unloads these (BT module first) before sleep
-    # and reloads after, so WiFi and BT come back in a known order (no
-    # measurable standby difference on mainline).
-    wifi.kernelModules = ["moal" "mlan"];
+    # IW611 combo chip: deliberately NOT unloaded across suspend, so
+    # wifi.kernelModules stays at its empty default and power.nix adds no
+    # remarkable-suspend-wifi hook. Unloading moal/mlan before sleep wedged the
+    # chip and left the eMMC failing its suspend cache flush ("mmc0: cache
+    # flush error -110"), so the device aborted, reset or hung in deep sleep
+    # instead of waking. Kept loaded, suspend and power-button wake are clean,
+    # and the unload never gave a measurable standby saving on mainline.
     # The max77818 PMIC (charger + fuel gauge) is armed as a wakeup source, so
     # charger interrupts pull the device out of deep suspend — observed waking
     # a sleeping unit after 84 min on the charger ("PM: Triggering wakeup from

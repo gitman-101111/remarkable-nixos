@@ -20,6 +20,19 @@
   device = config.remarkable.device;
   einkSrc = "${device.hardwareLayer}/eink";
 
+  # The environment every rm2fb client of this panel needs (the bridge, the
+  # fb shim in KoReader, eink-show, the keyguard pad, app sessions): the
+  # panel geometry from the device profile (the C defaults are the Move, set
+  # regardless so nothing relies on compiled-in values) and the refresh
+  # counter that `--wait` style clients watch. One definition, exported to
+  # the other modules as cfg.panelEnv / cfg.panelExports.
+  panelEnv = {
+    SWTFB_WIDTH = toString device.panel.width;
+    SWTFB_HEIGHT = toString device.panel.height;
+    SWTFB_REFRESH_COUNT = "${device.eink.vpddSysfsPath}/refresh_count";
+  };
+  panelExports = lib.concatStrings (lib.mapAttrsToList (n: v: "export ${n}=${v}\n") panelEnv);
+
   # einkbridge, built FROM SOURCE — reproducible, so no prebuilt binary rides
   # in the vendor bundle. The catch: the vendor `epaper`/`qsgepaper` Qt
   # plugins have ABI deps on reMarkable's PATCHED Qt 6.8.2, and stock nixpkgs
@@ -77,10 +90,7 @@
     rm -f /tmp/epframebuffer.lock /tmp/swtfb.ipc /dev/shm/swtfb
     [ -f /tmp/epd.lock ] || { touch /tmp/epd.lock; chmod +x /tmp/epd.lock; }
 
-    # Panel geometry from the device profile (the C default is the Move; set
-    # explicitly regardless so the system never relies on compiled-in values).
-    export SWTFB_WIDTH=${toString device.panel.width}
-    export SWTFB_HEIGHT=${toString device.panel.height}
+    ${panelExports}
 
     # ALL Qt paths point into the vendor bundle (its own Qt 6.8.2 + plugins +
     # qml). Do NOT mix in nixpkgs Qt plugins/qml.
@@ -96,6 +106,44 @@
     # libqsgepaper calls `devconfig serial_number_epd` via popen()
     export PATH=${cfg.vendorRuntime}/bin:$PATH
     exec ${einkbridge}/bin/einkbridge ${einkSrc}/bridge.qml
+  '';
+
+  # The one front door to the panel for every system script (lifecycle
+  # screens, lock, app sessions): geometry and the refresh counter set once,
+  # plus the frame bookkeeping they all share.
+  #   show [--wait] FILE   draw a full frame (--wait: until it has landed)
+  #   try SECS FILE        retry `show` until the bridge can render (it binds
+  #                        its socket before the engine can draw)
+  #   cover / reveal       keep the app's frame while something else is on
+  #                        the panel, and put it back. One slot, first cover
+  #                        wins: sleep and lock nest without passing files.
+  #   stash / unstash NAME the same for a named extra frame
+  # Slots live in $REMARKABLE_PANEL_DIR (default /run/remarkable-panel).
+  panel = pkgs.writeShellScriptBin "remarkable-panel" ''
+    ${panelExports}
+    show=${cfg.showPackage}/bin/eink-show
+    dir=''${REMARKABLE_PANEL_DIR:-/run/remarkable-panel}
+    save() { mkdir -p "$dir" && cp /dev/shm/swtfb "$dir/$1" 2>/dev/null; }
+    restore() {
+      [ -f "$dir/$1" ] || return 0
+      $show "$dir/$1" 2>/dev/null
+      rm -f "$dir/$1"
+    }
+    case "$1" in
+      show) shift; exec $show "$@" ;;
+      try)
+        for _ in $(${pkgs.coreutils}/bin/seq 1 "$2"); do
+          [ -S /tmp/swtfb.ipc ] && $show "$3" 2>/dev/null && exit 0
+          ${pkgs.coreutils}/bin/sleep 1
+        done
+        exit 1 ;;
+      cover) [ -e "$dir/app" ] || save app ;;
+      reveal) restore app ;;
+      stash) save "$2" ;;
+      unstash) restore "$2" ;;
+      *) echo "usage: remarkable-panel show|try|cover|reveal|stash|unstash" >&2; exit 2 ;;
+    esac
+    exit 0
   '';
 in {
   options.remarkable.eink = {
@@ -137,7 +185,31 @@ in {
         buildPhase = "$CC -O2 -o chiappa-eink-show chiappa-eink-show.c";
         installPhase = "install -Dm755 chiappa-eink-show $out/bin/eink-show";
       };
-      description = "The rm2fb full-frame show client (lifecycle screens, app-session frame restore).";
+      description = "The rm2fb full-frame show client (used through `panel`).";
+    };
+
+    panel = lib.mkOption {
+      type = lib.types.package;
+      readOnly = true;
+      internal = true;
+      default = panel;
+      description = "Internal: the remarkable-panel helper every system script draws and saves frames through.";
+    };
+
+    panelEnv = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      readOnly = true;
+      internal = true;
+      default = panelEnv;
+      description = "Internal: the environment every rm2fb client of the panel needs (geometry, refresh counter), for systemd units.";
+    };
+
+    panelExports = lib.mkOption {
+      type = lib.types.str;
+      readOnly = true;
+      internal = true;
+      default = panelExports;
+      description = "Internal: panelEnv as shell export lines, for launcher scripts.";
     };
   };
 
@@ -178,14 +250,18 @@ in {
       systemd.services.remarkable-eink = {
         description = "e-ink display bridge";
         wantedBy = ["multi-user.target"];
-        # Rate-limit restarts: a crash-looping bridge hammers the CPU and
-        # drains the battery. Give up after 4 failures in 2 min.
-        startLimitIntervalSec = 120;
-        startLimitBurst = 4;
+        # Never give up, but back off. The vendor engine sometimes aborts at
+        # start ("Failed to initialize SWTCON", seen on the first boot after a
+        # flash) and a later try succeeds. A start limit left the panel dead
+        # until reboot: no splash, keyguard, reader or sleep art. The backoff
+        # (8 s up to 2 min) keeps a real crash loop off the CPU and battery.
+        startLimitIntervalSec = 0;
         serviceConfig = {
           ExecStart = launcher;
           Restart = "on-failure";
           RestartSec = 8;
+          RestartSteps = 5;
+          RestartMaxDelaySec = 120;
           # SWTCON's generator thread wants SCHED_FIFO → needs CAP_SYS_NICE (run as root).
           User = "root";
         };

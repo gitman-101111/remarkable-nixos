@@ -54,15 +54,10 @@
     ];
     # KoReader dlopens optional backends; don't fail the build on those.
     autoPatchelfIgnoreMissingDeps = true;
-    # The system owns long-standby shutdown (remarkable.power.offAfterSuspend;
-    # KoReader is frozen during suspend, so its autoshutdown can never fire
-    # there). Remove the plugin's Autoshutdown menu entry and scheduling while
-    # keeping canPowerOff (the manual power-off action stays — KoReader is the
-    # only UI).
+    # No autosuspend/autoshutdown patch needed: canSuspend stays no on the
+    # Paper Pro, so KoReader disables that whole plugin, and the system owns
+    # idle suspend and long-standby shutdown (remarkable.power).
     postPatch = ''
-      substituteInPlace plugins/autosuspend.koplugin/main.lua \
-        --replace-fail "if Device:canPowerOff() then" "if false then -- remarkable-nixos: system owns shutdown" \
-        --replace-fail "return Device:canPowerOff() and self.autoshutdown_timeout_seconds > 0" "return false -- remarkable-nixos: system owns shutdown"
       # Any kernel >= 6.2 without `csl` is taken for the rM2 mainline port.
       substituteInPlace frontend/device/remarkable/device.lua \
         --replace-fail "if release and release >= 6.2 and not has_csl then" "if release and release >= 6.2 and not has_csl and not is_rmpp and not is_rmppm then"
@@ -121,10 +116,8 @@
     unset KO_USE_QTFB               # → mxcfb backend (the shim path)
     # KoReader's backend requires the qtfb-shim name (see einkShim) AND this mode.
     export QTFB_SHIM_MODE=N_RGB565
-    # Panel geometry for the shim's fake /dev/fb0 (from the device profile).
-    export SWTFB_WIDTH=${toString device.panel.width}
-    export SWTFB_HEIGHT=${toString device.panel.height}
-    export SWTFB_REFRESH_COUNT=${device.eink.vpddSysfsPath}/refresh_count
+    # Panel geometry for the shim's fake /dev/fb0, and the refresh counter.
+    ${config.remarkable.eink.panelExports}
     export LD_PRELOAD="${einkShim}/lib/einkbridge-qtfb-shim.so"
     export LD_LIBRARY_PATH="${koDir}/libs''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     cp -f "${koDir}/koreader.sh" /tmp/koreader.sh 2>/dev/null || true
@@ -228,15 +221,12 @@
     Device.hasOTAUpdates = function() return false end
   '';
 
-  # The Paper Pro device class hardcodes canSuspend=no (upstream assumes
-  # KoReader runs beside xochitl, which owns power). Here KoReader IS the UI
-  # and Remarkable:suspend() ends in `systemctl suspend` (polkit-permitted),
-  # so flip it on — this is what makes the autosuspend plugin (idle → suspend,
-  # default 15 min) load and show its menu entry.
-  suspendPatch = pkgs.writeTextDir "2-remarkable-can-suspend.lua" ''
-    local Device = require("device")
-    Device.canSuspend = function() return true end
-  '';
+  # KoReader keeps the Paper Pro's canSuspend=no: the system owns sleep. The
+  # power-key daemon suspends on power press, cover close and idle
+  # (remarkable.power.idleSuspend), and the sleep screen, lock and frame
+  # restore are system units. KoReader's own suspend path would draw its
+  # screensaver and then wait for a resume event it never gets here, and its
+  # autosuspend is paused under the fb shim anyway.
 
   # KoReader's file manager execl()s /bin/mv and /bin/cp (filemanager.lua, the
   # non-Android branch) for rename/copy/paste. Neither exists on NixOS and execl
@@ -450,7 +440,7 @@ in {
     environment.systemPackages = [launcher];
 
     remarkable.koreader.extraPatchDirs =
-      [otaPatch fileBinsPatch suspendPatch]
+      [otaPatch fileBinsPatch]
       ++ (lib.optional (cfg.menuCommands != []) menuCommandsPatch)
       ++ (lib.optional config.networking.networkmanager.enable wifiPatch);
 
@@ -475,7 +465,7 @@ in {
       wantedBy = ["multi-user.target"];
       after = ["remarkable-eink.service"];
       requires = ["remarkable-eink.service"];
-      # KoReader shells out to `systemctl suspend` (power button) and `nmcli`
+      # KoReader shells out to `systemctl poweroff`/`reboot` and `nmcli`
       # (WiFi userpatch); a systemd service's PATH won't have them otherwise.
       path = [pkgs.systemd pkgs.networkmanager];
       serviceConfig = {

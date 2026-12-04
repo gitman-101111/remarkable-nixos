@@ -19,8 +19,8 @@
   device = config.remarkable.device;
   geometry = "${toString device.panel.width}x${toString device.panel.height}";
 
-  # The rm2fb "show a full-screen frame" client — libc only, no Qt/vendor libs.
-  einkShow = cfg.showPackage;
+  # Every draw and frame save goes through the shared helper (eink.nix).
+  panel = "${cfg.panel}/bin/remarkable-panel";
 
   # Convert a PNG → headerless RGB888 raw sized to the panel, alpha flattened
   # onto white. Built on the host (raw pixels are arch-neutral).
@@ -51,12 +51,8 @@
     lowbatt = mkFrame "lowbatt" "${cfg.screens}/batteryempty.png";
   };
 
-  # Panel geometry injected per invocation (the C default is the Move; set
-  # explicitly regardless so the system never relies on compiled-in values).
-  geomEnv = "SWTFB_WIDTH=${toString device.panel.width} SWTFB_HEIGHT=${toString device.panel.height}";
-  show = frame: "${geomEnv} ${einkShow}/bin/eink-show ${frame}";
   finalFrameMarker = cfg.finalFrameMarker;
-  showLanded = frame: "${geomEnv} SWTFB_REFRESH_COUNT=${device.eink.vpddSysfsPath}/refresh_count ${einkShow}/bin/eink-show --wait ${frame}";
+  showLanded = frame: "${panel} show --wait ${frame}";
 in {
   options.remarkable.eink.screens = lib.mkOption {
     type = lib.types.nullOr lib.types.path;
@@ -117,13 +113,7 @@ in {
           # socket-appearance can fail; on a fresh store the engine takes ~10 s.
           # A failed splash leaves the stale bootloader image on the bistable
           # panel over a healthy system.
-          ExecStart = pkgs.writeShellScript "remarkable-screen-poweron" ''
-            for _ in $(seq 1 60); do
-              [ -S /tmp/swtfb.ipc ] && ${show frames.poweron} && exit 0
-              sleep 1
-            done
-            exit 1
-          '';
+          ExecStart = "${panel} try 60 ${frames.poweron}";
         };
       };
 
@@ -167,10 +157,15 @@ in {
       #    one, so the suspend proceeds. ExecStop restores 30000 (VPDD hold
       #    keeps back-to-back page turns fast while reading).
       #  - The sleep frame clobbers the shared framebuffer, and the app
-      #    doesn't know a suspend happened, so on resume ExecStop must put
-      #    the saved frame back or the panel would keep showing the sleep
-      #    art. StopWhenUnneeded stops the unit when sleep.target deactivates
-      #    after resume.
+      #    doesn't know a suspend happened, so the app's frame is covered
+      #    (`panel cover`) and revealed again on resume. With the lock on,
+      #    the lock reveals it after unlock instead (its own `cover` is then a
+      #    no-op). StopWhenUnneeded stops the unit when sleep.target
+      #    deactivates after resume.
+      #  - A suspend taken while a keyguard pad is still up (power pressed on
+      #    the pad) leaves that lock job running, so the wake starts no new
+      #    pad and nothing would repaint over the sleep art: the pad stays
+      #    live but invisible. So the pad's frame is stashed and put back.
       remarkable-screen-sleep = {
         description = "e-ink sleep screen";
         before = ["sleep.target"];
@@ -180,24 +175,19 @@ in {
           Type = "oneshot";
           RemainAfterExit = true;
           ExecStart = pkgs.writeShellScript "remarkable-screen-sleep" ''
-            V=${device.eink.vpddSysfsPath}
-            ${
-              if config.remarkable.lock.enable
-              then "[ -e /run/swtfb.save ] || cp /dev/shm/swtfb /run/swtfb.save 2>/dev/null || true"
-              else "cp /dev/shm/swtfb /run/swtfb.save 2>/dev/null || true"
-            }
-            echo 0 > "$V/vpdd_length" 2>/dev/null || true
+            if ${config.systemd.package}/bin/systemctl show -P ActiveState \
+                remarkable-lock-boot.service remarkable-lock-resume.service | grep -qx activating; then
+              ${panel} stash pad
+            else
+              ${panel} cover
+            fi
+            echo 0 > ${device.eink.vpddSysfsPath}/vpdd_length 2>/dev/null || true
             ${showLanded frames.suspend}
           '';
           ExecStop = pkgs.writeShellScript "remarkable-screen-wake" ''
-            V=${device.eink.vpddSysfsPath}
-            echo 30000 > "$V/vpdd_length" 2>/dev/null || true
-            ${lib.optionalString (!config.remarkable.lock.enable) ''
-              if [ -f /run/swtfb.save ]; then
-                ${geomEnv} ${einkShow}/bin/eink-show /run/swtfb.save 2>/dev/null || true
-                rm -f /run/swtfb.save
-              fi
-            ''}
+            echo 30000 > ${device.eink.vpddSysfsPath}/vpdd_length 2>/dev/null || true
+            ${panel} unstash pad
+            ${lib.optionalString (!config.remarkable.lock.enable) "${panel} reveal"}
           '';
         };
       };

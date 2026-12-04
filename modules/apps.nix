@@ -98,8 +98,7 @@
       # inject into every session process). Clean slate.
       unset LD_LIBRARY_PATH LD_PRELOAD
 
-      export SWTFB_WIDTH=${geomW}
-      export SWTFB_HEIGHT=${geomH}
+      ${config.remarkable.eink.panelExports}
       export SWTFB_CAST_WAVEFORM=${toString app.waveform}
       export WLR_BACKENDS=libinput,headless
       export WLR_RENDERER=pixman
@@ -113,10 +112,12 @@
       # launcher scripts (e.g. Firefox's) need standard tools on it.
       export PATH=/run/current-system/sw/bin:$PATH
 
-      # Save the panel content (KoReader's page) and restore it afterward —
-      # same trick as the sleep screen.
-      SAVE="$XDG_RUNTIME_DIR/app-saved-fb"
-      cp /dev/shm/swtfb "$SAVE" 2>/dev/null || true
+      # Keep the panel content (KoReader's page) and restore it afterward,
+      # through the shared panel helper. A private slot in the user's runtime
+      # dir: the system's sleep/lock slot stays theirs, and a sleep during the
+      # session must cover the app's frame, not KoReader's.
+      export REMARKABLE_PANEL_DIR="$XDG_RUNTIME_DIR"
+      ${config.remarkable.eink.panel}/bin/remarkable-panel stash app-saved-fb
 
       # Session log (truncated per launch): sway + every child's stderr —
       # without it a failing app dies invisibly.
@@ -124,10 +125,7 @@
         > "$XDG_RUNTIME_DIR/app-${name}.log" 2>&1
       rc=$?
 
-      if [ -f "$SAVE" ]; then
-        ${config.remarkable.eink.showPackage}/bin/eink-show "$SAVE" 2>/dev/null || true
-        rm -f "$SAVE"
-      fi
+      ${config.remarkable.eink.panel}/bin/remarkable-panel unstash app-saved-fb
       exit $rc
     '';
 

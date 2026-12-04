@@ -1,5 +1,7 @@
-# PIN lock screen (access deterrent — NOT encryption: disk contents remain
-# readable over SDP / with physical eMMC access).
+# PIN keyguard: stops stray input (in a bag, a pocket) from turning pages or
+# opening things on a woken device. Not a security boundary and not
+# encryption: disk contents remain readable over SDP / with physical eMMC
+# access, and a pad that cannot run fails open (see displayWait).
 #
 # swtfb-pinpad (hardware layer source) draws a numeric pad through einkbridge
 # and reads the touchscreen directly; it blocks until the PIN matching the
@@ -20,10 +22,7 @@
   cfg = config.remarkable.lock;
   device = config.remarkable.device;
   systemctl = "${config.systemd.package}/bin/systemctl";
-  geomEnv = ''
-    export SWTFB_WIDTH=${toString device.panel.width}
-    export SWTFB_HEIGHT=${toString device.panel.height}
-  '';
+  panel = "${config.remarkable.eink.panel}/bin/remarkable-panel";
   freezeCmds = op:
     lib.concatMapStrings (u: "${systemctl} kill -s ${op} ${u} 2>/dev/null || true\n") cfg.freezeUnits;
 
@@ -44,33 +43,35 @@
   '';
 
   lockScript = pkgs.writeShellScript "remarkable-lock" ''
-    ${geomEnv}
     # The pad clobbers the shared framebuffer and the frozen app never learns
-    # of it, so snapshot the app's frame first — same trick as the sleep screen
-    # and the app launcher. Without this the panel keeps showing the pad after
-    # unlock (it is bistable, and the app only repaints on input), so the
-    # reader stays hidden until the screen is tapped.
-    ${pkgs.coreutils}/bin/mv -f /run/swtfb.save /run/swtfb.lock.save 2>/dev/null \
-      || ${pkgs.coreutils}/bin/cp /dev/shm/swtfb /run/swtfb.lock.save 2>/dev/null || true
+    # of it, so keep the app's frame (a no-op when the sleep screen already
+    # did) and put it back on unlock. Without this the panel keeps showing
+    # the pad after unlock (it is bistable, and the app only repaints on
+    # input), so the reader stays hidden until the screen is tapped.
+    ${panel} cover
     # Freeze the reader app so it cannot repaint over the pad (a no-op at boot,
     # where it is not yet running); thawed on unlock or pad failure.
     ${freezeCmds "STOP"}
     thaw() {
-      if [ -f /run/swtfb.lock.save ]; then
-        ${config.remarkable.eink.showPackage}/bin/eink-show /run/swtfb.lock.save 2>/dev/null || true
-        ${pkgs.coreutils}/bin/rm -f /run/swtfb.lock.save
-      fi
+      ${panel} reveal
       ${freezeCmds "CONT"}
     }
-    killed() {
-      trap - EXIT
-      ${pkgs.coreutils}/bin/mv -n /run/swtfb.lock.save /run/swtfb.save 2>/dev/null || true
-      exit 143
-    }
+    # Stopped (timeout → suspend, or shutdown): stay frozen and covered, the
+    # next wake's lock takes over.
     trap thaw EXIT
-    trap killed TERM
-    # Exit 0 = unlocked or no PIN set; nonzero = could not run.
-    ${pinpad}/bin/swtfb-pinpad ${cfg.pinFile}
+    trap 'trap - EXIT; exit 143' TERM
+    # Exit 0 = unlocked or no PIN set; 3 = could not run, usually because the
+    # bridge is not drawing yet (it may still be starting, or backing off
+    # after a failed start). Retry that for displayWait, so the keyguard
+    # appears once the panel works. After that, fail open: the reader must
+    # not be stranded behind a pad that cannot run.
+    deadline=$(( $(${pkgs.coreutils}/bin/date +%s) + ${toString cfg.displayWait} ))
+    while :; do
+      ${pinpad}/bin/swtfb-pinpad ${cfg.pinFile}
+      rc=$?
+      [ "$rc" -eq 3 ] && [ "$(${pkgs.coreutils}/bin/date +%s)" -lt "$deadline" ] || exit "$rc"
+      ${pkgs.coreutils}/bin/sleep 5
+    done
   '';
 
   startGated = lib.optionalString (cfg.gateUnits != []) ''
@@ -108,6 +109,16 @@ in {
       defaultText = lib.literalExpression ''lib.optional (config.remarkable.koreader.enable && config.remarkable.koreader.autostart) "koreader.service"'';
       description = "Systemd units started by an unlock instead of by boot: removed from their WantedBy= targets and started once a lock pad is passed (boot or resume).";
     };
+    displayWait = lib.mkOption {
+      type = lib.types.ints.unsigned;
+      default = 300;
+      description = ''
+        Seconds a pad that cannot draw (bridge not up yet, or backing off
+        after a failed start) is retried before the lock fails open and lets
+        the gated apps start. The bridge's restart backoff tops out at 2 min,
+        so the default covers a couple of retries.
+      '';
+    };
     resumeTimeout = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = "5min";
@@ -132,56 +143,60 @@ in {
     };
   };
 
-  config = lib.mkIf cfg.enable (lib.mkMerge [{
-    environment.systemPackages = [setpin];
+  config = lib.mkIf cfg.enable (lib.mkMerge [
+    {
+      environment.systemPackages = [setpin];
 
-    # Boot: after the splash (drawn = bridge fully ready; the pad paints over
-    # it — After= on the splash unit is a no-op when screens are disabled),
-    # before the reader UI.
-    systemd.services.remarkable-lock-boot = {
-      description = "PIN lock (boot)";
-      wantedBy = ["multi-user.target"];
-      after = ["remarkable-eink.service" "remarkable-screen-poweron.service"];
-      wants = ["remarkable-eink.service"];
-      # Never re-run mid-session. switch-to-configuration otherwise restarts
-      # this whenever the lock script changes, which re-locks an already
-      # unlocked device, blocks the deploy on physical PIN entry, and paints
-      # the pad over a live reader.
-      restartIfChanged = false;
-      serviceConfig =
-        {
-          Type = "oneshot";
-          RemainAfterExit = true;
-          ExecStart = lockScript;
-          ExecStartPost = pkgs.writeShellScript "remarkable-lock-start-gated" startGated;
-          ExecStopPost = lockStopPost;
-        }
-        // lib.optionalAttrs (cfg.bootTimeout != null) {
-          TimeoutStartSec = cfg.bootTimeout;
-        };
-    };
+      # Boot: after the splash (drawn = bridge fully ready; the pad paints over
+      # it — After= on the splash unit is a no-op when screens are disabled),
+      # before the reader UI.
+      systemd.services.remarkable-lock-boot = {
+        description = "PIN lock (boot)";
+        environment = config.remarkable.eink.panelEnv; # the pad is an rm2fb client
+        wantedBy = ["multi-user.target"];
+        after = ["remarkable-eink.service" "remarkable-screen-poweron.service"];
+        wants = ["remarkable-eink.service"];
+        # Never re-run mid-session. switch-to-configuration otherwise restarts
+        # this whenever the lock script changes, which re-locks an already
+        # unlocked device, blocks the deploy on physical PIN entry, and paints
+        # the pad over a live reader.
+        restartIfChanged = false;
+        serviceConfig =
+          {
+            Type = "oneshot";
+            RemainAfterExit = true;
+            ExecStart = lockScript;
+            ExecStartPost = pkgs.writeShellScript "remarkable-lock-start-gated" startGated;
+            ExecStopPost = lockStopPost;
+          }
+          // lib.optionalAttrs (cfg.bootTimeout != null) {
+            TimeoutStartSec = cfg.bootTimeout;
+          };
+      };
 
-    # Resume: runs after each suspend cycle completes.
-    systemd.services.remarkable-lock-resume = {
-      description = "PIN lock (resume)";
-      wantedBy = ["suspend.target"];
-      after = ["systemd-suspend.service"];
-      serviceConfig =
-        {
-          Type = "oneshot";
-          ExecStart = lockScript;
-          ExecStartPost = pkgs.writeShellScript "remarkable-lock-start-gated" startGated;
-          ExecStopPost = lockStopPost;
-        }
-        // lib.optionalAttrs (cfg.resumeTimeout != null) {
-          TimeoutStartSec = cfg.resumeTimeout;
-        };
-    };
-  }
-  {
-    systemd.services = lib.genAttrs (map (lib.removeSuffix ".service") cfg.gateUnits) (_: {
-      wantedBy = lib.mkForce [];
-      after = ["remarkable-lock-boot.service"];
-    });
-  }]);
+      # Resume: runs after each suspend cycle completes.
+      systemd.services.remarkable-lock-resume = {
+        description = "PIN lock (resume)";
+        environment = config.remarkable.eink.panelEnv;
+        wantedBy = ["suspend.target"];
+        after = ["systemd-suspend.service"];
+        serviceConfig =
+          {
+            Type = "oneshot";
+            ExecStart = lockScript;
+            ExecStartPost = pkgs.writeShellScript "remarkable-lock-start-gated" startGated;
+            ExecStopPost = lockStopPost;
+          }
+          // lib.optionalAttrs (cfg.resumeTimeout != null) {
+            TimeoutStartSec = cfg.resumeTimeout;
+          };
+      };
+    }
+    {
+      systemd.services = lib.genAttrs (map (lib.removeSuffix ".service") cfg.gateUnits) (_: {
+        wantedBy = lib.mkForce [];
+        after = ["remarkable-lock-boot.service"];
+      });
+    }
+  ]);
 }

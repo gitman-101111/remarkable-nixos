@@ -10,9 +10,10 @@
   device = config.remarkable.device;
   primaryUser = config.remarkable.primaryUser;
 
-  # Power-button/cover → suspend daemon (source in the hardware layer):
+  # Power-button/cover/idle → suspend daemon (source in the hardware layer):
   # event-driven sd-bus state machine on the pwrkey + hall-sensor evdev
-  # devices and logind's PrepareForSleep. Owns the button because reader
+  # devices and logind's PrepareForSleep, timing idleness on touch and pen
+  # (cfg.idleSuspend), so it is the one owner of "go to sleep". Owns the button because reader
   # apps' input layers don't reliably surface KEY_POWER; also re-suspends if
   # the cover is closed on wake (the folio wake source fires on any cover
   # edge) and structurally ignores the driver's replayed wake press.
@@ -61,8 +62,8 @@
     ''}
     if [ "$soc" -le ${toString cfg.lowSoc} ] && [ "$status" = "Discharging" ]; then
       ${lib.optionalString (lowBattShow != null) ''
-        ${lowBattShow} 2>/dev/null && touch ${config.remarkable.eink.finalFrameMarker}
-      ''}
+      ${lowBattShow} 2>/dev/null && touch ${config.remarkable.eink.finalFrameMarker}
+    ''}
       ${pkgs.systemd}/bin/systemctl poweroff
     fi
   '';
@@ -78,6 +79,11 @@ in {
       type = lib.types.nullOr lib.types.int;
       default = null;
       description = "Battery % at or above which the NFC pen charger stays powered through suspend (it always stays powered when on external power; ~8 mA suspend cost). null = only on external power.";
+    };
+    idleSuspend = lib.mkOption {
+      type = lib.types.nullOr lib.types.ints.positive;
+      default = 900;
+      description = "Seconds without touch or pen input after which the device suspends (the power-key daemon owns this, for every app; KoReader's own autosuspend is paused under the fb shim). null = never on idle.";
     };
     offAfterSuspend = lib.mkOption {
       type = lib.types.nullOr lib.types.int;
@@ -137,13 +143,17 @@ in {
         });
       '';
 
-      # System power-button handler: press or cover-close → suspend.
+      # System sleep trigger: power press, cover close or idle → suspend.
       systemd.services.remarkable-powerkey = {
-        description = "power-button/cover → suspend";
+        description = "power-button/cover/idle → suspend";
         wantedBy = ["multi-user.target"];
         path = [pkgs.systemd];
         serviceConfig = {
-          ExecStart = "${powerkey}/bin/remarkable-powerkey";
+          ExecStart = "${powerkey}/bin/remarkable-powerkey ${toString (
+            if cfg.idleSuspend == null
+            then 0
+            else cfg.idleSuspend
+          )}";
           Restart = "always";
           RestartSec = 2;
         };
@@ -195,6 +205,27 @@ in {
     # resume, alarm armed + consumed + due = the timer woke us → clean
     # shutdown (zero standby draw); any other wake cancels the alarm.
     {
+      # The alarm needs a readable RTC. After a full power loss (seen after an
+      # SDP flash) the chiappa BBNSM RTC reads as invalid until written once:
+      # hctosys fails, every boot starts at the build-time clock, and the
+      # wakealarm writes below fail silently. Seed it from the system clock,
+      # which systemd-timesyncd restores from its saved timestamp at boot.
+      systemd.services.remarkable-rtc-init = {
+        description = "seed an unreadable RTC from the system clock";
+        wantedBy = ["multi-user.target"];
+        after = ["systemd-timesyncd.service"];
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+        };
+        script = ''
+          if ! ${pkgs.util-linux}/bin/hwclock -r >/dev/null 2>&1; then
+            echo "RTC unreadable, seeding it from the system clock ($(${pkgs.coreutils}/bin/date -u))"
+            ${pkgs.util-linux}/bin/hwclock -w -u
+          fi
+        '';
+      };
+
       systemd.services.remarkable-suspend-offtimer = {
         description = "power off after long or battery-draining suspend";
         wantedBy = ["sleep.target"];
@@ -325,16 +356,6 @@ in {
     (lib.mkIf (device.charger.renegotiateSysfsPath != null) {
       powerManagement.resumeCommands = ''
         echo 1 > ${device.charger.renegotiateSysfsPath} 2>/dev/null || true
-      '';
-    })
-
-    # On resume the WiFi chip has been powered down; NetworkManager's sleep
-    # monitor normally re-associates, but nudge the radio on to guarantee it
-    # (the interface has been seen still `down` right at resume). Idempotent
-    # if already up.
-    (lib.mkIf config.networking.networkmanager.enable {
-      powerManagement.resumeCommands = ''
-        ${pkgs.networkmanager}/bin/nmcli radio wifi on || true
       '';
     })
 
