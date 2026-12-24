@@ -34,7 +34,11 @@
     else "none";
 
   dtb = "${config.boot.kernelPackages.kernel}/dtbs/freescale/${device.dtbName}";
-  initrd = "${config.system.build.initialRamdisk}/${config.system.boot.loader.initrdFile}";
+  # With a verity store, the initrd that also carries the store's root hash
+  initrd =
+    if cfg.verity.enable
+    then config.system.build.verityInitrd
+    else "${config.system.build.initialRamdisk}/${config.system.boot.loader.initrdFile}";
 
   # U-Boot picks the FIT configuration BY NAME, derived from its fdtfile env
   # ("freescale/<dtb>" with '/' -> '_'). A FIT whose configs aren't named like
@@ -171,6 +175,7 @@ in {
   config = {
     remarkable.boot.fitImage = fitImage;
     remarkable.boot.rootfsImage = rootfsImage;
+    remarkable.boot.verity.bootFiles = lib.mkIf (cfg.verity.enable && cfg.ahabHeader != null) {"boot/fitImage.ahab" = fitImage;};
     system.build.fitImage = fitImage;
     system.build.rootfsImage = rootfsImage;
 
@@ -196,7 +201,8 @@ in {
       fi
     '';
 
-    system.systemBuilderCommands = lib.optionalString (cfg.ahabHeader != null) ''
+    # Not with a verity store: the FIT holds the hash of the store this system is in
+    system.systemBuilderCommands = lib.optionalString (cfg.ahabHeader != null && !cfg.verity.enable) ''
       ln -s ${fitImage} $out/fitImage.ahab
     '';
     system.build.installBootLoader = pkgs.writeShellScript "remarkable-install-fit" ''

@@ -10,12 +10,18 @@
 #   boot-image.nix     FIT/AHAB assembly (8 KB vendor header + FIT, gzipped
 #                      kernel) + flashable ext4 rootfsImage with baked
 #                      mountpoints, /init profile symlink, journal dir.
+#   verity.nix         optional: the store as an erofs image under dm-verity
+#                      inside the slot, a tmpfs root, and the slot image
+#                      (system.build.slotImage).
 #   initrd.nix         systemd stage-1 hooks for the vendor U-Boot's baked
 #                      cmdline: profile-fallback closure finder (no init=),
 #                      sysroot rw drop-in (forced ro), no-op hibernate-resume
 #                      generator (spurious resume=), rescue-flag clear,
 #                      persist provisioning; stage-2 errcnt clear after
 #                      multi-user (arms the U-Boot 3-strike slot rollback).
+#   slots.nix          the two root slots from the running system: install
+#                      into the other one, confirm this one, and what the
+#                      boot loader's error counters say.
 #   usbnet.nix         USB ECM gadget + pinned iface name; primary access.
 #   eink.nix           einkbridge over the vendor Qt epaper engine (blob
 #                      options: vendorRuntime, waveforms) + library readahead.
@@ -36,7 +42,9 @@
     ./profile.nix
     ./kernel.nix
     ./boot-image.nix
+    ./verity.nix
     ./initrd.nix
+    ./slots.nix
     ./usbnet.nix
     ./eink.nix
     ./eink-screens.nix

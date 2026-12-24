@@ -135,6 +135,22 @@ external module package from the `nxp-mwifiex` input. The FIT carries the
 kernel-tree DTB, so no vendor DTB is needed. Flash a new kernel to the
 inactive slot first, where U-Boot's three-strike rollback can undo it.
 
+## Verified store and slot updates
+
+Optional. `remarkable.boot.verity.enable` puts the store in the slot as an
+erofs image under dm-verity, with a tmpfs as root, and builds the whole slot
+as one image (`system.build.slotImage`). Keep what must last on `/persist`.
+On an OEM-Open device nothing checks the FIT that holds the hash: this stops
+the system from changing itself, not someone who can write the slot.
+
+`remarkable-slot-install <image>` writes that image to the slot that is not
+running and makes it the next to start. U-Boot gives a slot three starts. By
+default every boot that reaches `multi-user.target` counts as good. An
+updater that checks the boot itself sets `remarkable.slots.confirmAtBoot =
+false` and calls `remarkable-slot-confirm`. See the headers of
+[`modules/verity.nix`](modules/verity.nix) and
+[`modules/slots.nix`](modules/slots.nix).
+
 ## PIN lock
 
 ```nix

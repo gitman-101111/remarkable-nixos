@@ -141,7 +141,8 @@ in {
         # need mkdir. Drop-in on the generated unit (asDropin keeps the
         # generator's per-slot What= from root= and overrides only the
         # options): rw from the start.
-        units."sysroot.mount" = {
+        # Not with a verity store, whose root is a tmpfs with options of its own
+        units."sysroot.mount" = lib.mkIf (!config.remarkable.boot.verity.enable) {
           text = ''
             [Mount]
             Options=rw
@@ -181,7 +182,7 @@ in {
 
       # Stage-2 counterpart of the lpgpr handling above: reset the A/B error
       # counters only once the system has proven itself.
-      systemd.services.remarkable-errcnt-clear = {
+      systemd.services.remarkable-errcnt-clear = lib.mkIf config.remarkable.slots.confirmAtBoot {
         description = "clear A/B boot error counters after reaching multi-user";
         wantedBy = ["multi-user.target"];
         after = ["multi-user.target"];

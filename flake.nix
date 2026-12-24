@@ -81,6 +81,14 @@
 
     formatter = forSystem (pkgs: pkgs.alejandra);
 
+    # Boots the verity store in QEMU: no device, so it runs on the build host
+    checks.x86_64-linux.verity = import ./tests/verity.nix {
+      inherit nixpkgs;
+      pkgs = nixpkgs.legacyPackages.x86_64-linux;
+    };
+    # Runs the slot programs against a stand-in for the device's slots and counters
+    checks.x86_64-linux.slots = import ./tests/slots.nix {pkgs = nixpkgs.legacyPackages.x86_64-linux;};
+
     checks.${system} = {
       kernel = self.nixosConfigurations.example-chiappa.config.boot.kernelPackages.kernel;
       koreader =
