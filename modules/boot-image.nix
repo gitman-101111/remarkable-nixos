@@ -18,7 +18,7 @@
   device = config.remarkable.device;
   inherit (lib) mkOption types;
 
-  kernelImage = "${config.boot.kernelPackages.kernel}/Image";
+  kernelImage = config.system.build.kernelImage;
   # Optionally gzip the kernel inside the FIT (U-Boot decompresses at bootm);
   # roughly halves the kernel's share of the FIT.
   kernelImageGz = pkgs.runCommand "Image.gz" {} ''

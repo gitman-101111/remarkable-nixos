@@ -72,7 +72,9 @@ in {
     # Type-C chain that makes the headless USB link enumerate: fusb303b's
     # vbus-power-supply is the max77818 charger, so its probe defers until
     # that module is loaded.
-    initrdModules = ["max77818_charger" "typec" "fusb303b"];
+    # Stage 1's PIN pad (remarkable.askPassword) reads the touch controller,
+    # which takes its reset line from the reset-gpio driver.
+    initrdModules = ["max77818_charger" "typec" "fusb303b"] ++ lib.optionals config.remarkable.askPassword.enable ["elants_spi" "reset_gpio"];
   };
 
   boot.extraModulePackages = [iw61x];

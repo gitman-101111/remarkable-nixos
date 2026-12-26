@@ -228,6 +228,20 @@ in {
         "L+ /usr/share/remarkable - - - - ${cfg.waveforms}"
       ];
 
+      # Stage 1's PIN pad draws through the same bridge (ask-password.nix).
+      # SWTCON reads its tables at a fixed place, as above.
+      remarkable.askPassword = {
+        environment = lib.mkDefault panelEnv;
+        bridge = lib.mkDefault launcher;
+        bridgeBinds = ["/sysroot${cfg.waveforms}:/usr/share/remarkable"];
+        # A white panel, unless the lifecycle screens have a picture (eink-screens.nix)
+        powerOff = lib.mkDefault (pkgs.writeShellScript "remarkable-panel-blank" ''
+          ${pkgs.coreutils}/bin/head -c ${toString (device.panel.width * device.panel.height * 3)} /dev/zero \
+            | ${pkgs.coreutils}/bin/tr '\0' '\377' > /run/remarkable-blank-frame
+          exec ${panel}/bin/remarkable-panel show --wait /run/remarkable-blank-frame
+        '');
+      };
+
       # Warm the bridge's pages before/while it links: the vendor Qt runtime
       # is ~90 MB and demand-paging it during dynamic linking costs seconds of
       # random eMMC reads on a cold cache; one sequential pass through the

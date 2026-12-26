@@ -86,6 +86,12 @@ in {
 
   config = lib.mkIf (cfg.enable && cfg.screens != null) {
     remarkable.eink.lowBatteryShow = showLanded frames.lowbatt;
+    # Stage 1, once the disk is open: the splash, in place of the pad (ask-password.nix)
+    # The bridge is stopped right after this. A stop in the middle of a frame crashed the
+    # vendor's engine (seen on the device), so the frame must have landed first.
+    remarkable.askPassword.unlocked = pkgs.writeShellScript "remarkable-screen-unlocked" "exec ${showLanded frames.poweron}";
+    # A power-off of stage 1, when nobody opens the disk
+    remarkable.askPassword.powerOff = pkgs.writeShellScript "remarkable-screen-poweroff" "exec ${showLanded frames.poweroff}";
 
     systemd.services = {
       # KoReader starts only after the splash has drawn: without this it races

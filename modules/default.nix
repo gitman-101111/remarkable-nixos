@@ -32,6 +32,8 @@
 #                      EPD suspend interactions, battery guard.
 #   touch.nix          touch controller quirks (udev).
 #   koreader.nix       KoReader as the reader UI (optional).
+#   ask-password.nix   optional: the PIN pad answers what stage 1 asks for,
+#                      the passphrase of an encrypted disk.
 #   persistence.nix    /persist + whole-/home bind pattern (optional).
 #
 # Blob interface (all vendor-proprietary, extracted from the user's own
@@ -54,6 +56,7 @@
     ./koreader.nix
     ./apps.nix
     ./lock.nix
+    ./ask-password.nix
     ./persistence.nix
   ];
 }

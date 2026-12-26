@@ -3,11 +3,11 @@
     "chiappa": {
       "flake": false,
       "locked": {
-        "lastModified": 1798072445,
-        "narHash": "sha256-93ivziXesvmmi2TWSH3O84kz3UmVYQOUX8W6pvML3V0=",
+        "lastModified": 1798319103,
+        "narHash": "sha256-JHWbLh2enCG+sffRngtvYenSP9lbMTfVL506BG4hUqA=",
         "owner": "gitman-101111",
         "repo": "chiappa",
-        "rev": "f347ea495e7e100a8774e9915c884cbe546b69c6",
+        "rev": "521df046871cac37313a228c69b4c83b56065bda",
         "type": "github"
       },
       "original": {

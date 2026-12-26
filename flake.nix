@@ -88,6 +88,17 @@
     };
     # Runs the slot programs against a stand-in for the device's slots and counters
     checks.x86_64-linux.slots = import ./tests/slots.nix {pkgs = nixpkgs.legacyPackages.x86_64-linux;};
+    # Runs the PIN pad as systemd's password agent, with its keys from a file
+    checks.x86_64-linux.ask-password = import ./tests/ask-password.nix {
+      pkgs = nixpkgs.legacyPackages.x86_64-linux;
+      hardware = chiappa;
+    };
+    # Boots a stage 1 that has an encrypted disk to open, with the PIN pad as its password agent
+    checks.x86_64-linux.unlock = import ./tests/unlock.nix {
+      inherit nixpkgs;
+      pkgs = nixpkgs.legacyPackages.x86_64-linux;
+      hardware = chiappa;
+    };
 
     checks.${system} = {
       kernel = self.nixosConfigurations.example-chiappa.config.boot.kernelPackages.kernel;

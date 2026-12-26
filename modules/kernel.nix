@@ -36,6 +36,21 @@ in {
       default = [];
       description = "kernelPatches list ({name, patch}) from the device's hardware layer.";
     };
+    lockdown = mkOption {
+      type = types.bool;
+      default = false;
+      description = ''
+        Run the kernel in lockdown (integrity): root can load only the modules
+        this system was built with, and cannot write kernel memory or start
+        another kernel. Stage 1 raises it, as the boot loader's command line
+        cannot carry lockdown=. To try it first, on a system without this:
+          echo integrity | sudo tee /sys/kernel/security/lockdown
+        The device's kernel config must have the lockdown LSM, module
+        signature checks and room for the certificates.
+        ✋ It protects a running system from its own root. Nothing checks
+        the boot image itself on these devices.
+      '';
+    };
     initrdModules = mkOption {
       type = types.listOf types.str;
       default = [];
@@ -63,5 +78,55 @@ in {
     boot.initrd.includeDefaultModules = false;
     boot.initrd.availableKernelModules = lib.mkForce cfg.initrdModules;
     boot.initrd.kernelModules = lib.mkForce cfg.initrdModules;
+
+    assertions = lib.mkIf cfg.lockdown (map (symbol: {
+      assertion = config.boot.kernelPackages.kernel.config.isYes symbol;
+      message = "remarkable.kernel.lockdown needs CONFIG_${symbol}=y in the device's kernel config.";
+    }) ["SECURITY_LOCKDOWN_LSM" "MODULE_SIG" "SYSTEM_EXTRA_CERTIFICATE"]);
+
+    # The kernel that the boot image carries. Where the config has room for
+    # them, it is the same kernel relinked with the certificates of this
+    # system's modules, its own and those of boot.extraModulePackages: nixpkgs
+    # signs each module with a certificate of its own. With that, a kernel in
+    # lockdown loads them, whether stage 1 raised it or root did by hand.
+    system.build.kernelImage =
+      if config.boot.kernelPackages.kernel.config.isYes "SYSTEM_EXTRA_CERTIFICATE"
+      then "${config.boot.kernelPackages.rebuildImage {modulesTree = config.system.modulesTree;}}/${config.system.boot.loader.kernelFile}"
+      else "${config.boot.kernelPackages.kernel}/${config.system.boot.loader.kernelFile}";
+
+    # A module that lost its signature on the way into the tree does not load under
+    # lockdown, and a touch driver that does not load is a pad nobody can answer.
+    # Seen on a device: uncompressed modules, stripped after they were signed.
+    system.checks = lib.mkIf cfg.lockdown [
+      (pkgs.runCommand "remarkable-modules-signed" {nativeBuildInputs = [pkgs.xz];} ''
+        n=0
+        while IFS= read -r -d "" m; do
+          case $m in
+            *.ko) t=$(tail -c 28 "$m" | tr -d '\0') ;;
+            *.ko.xz) t=$(xz -dc "$m" | tail -c 28 | tr -d '\0') ;;
+            *) echo "$m: a compression this check does not read"; exit 1 ;;
+          esac
+          [ "$t" = "~Module signature appended~" ] || { echo "$m: not signed"; exit 1; }
+          n=$((n + 1))
+        done < <(find -L ${config.system.modulesTree}/lib/modules -name '*.ko*' ! -name '*.cer' -print0)
+        [ "$n" -gt 0 ] || { echo "no modules in the tree"; exit 1; }
+        echo "$n modules, all signed" > $out
+      '')
+    ];
+
+    # Before any other unit of stage 1: from here on only signed modules load.
+    # securityfs is mounted by systemd itself, before it starts a unit.
+    boot.initrd.systemd.storePaths = lib.mkIf cfg.lockdown [pkgs.busybox];
+    boot.initrd.systemd.services.remarkable-lockdown = lib.mkIf cfg.lockdown {
+      description = "Raise the kernel's lockdown to integrity";
+      wantedBy = ["sysinit.target"];
+      before = ["sysinit.target" "systemd-modules-load.service" "systemd-udevd.service"];
+      unitConfig.DefaultDependencies = false;
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = "${pkgs.busybox}/bin/sh -c 'echo integrity > /sys/kernel/security/lockdown'";
+      };
+    };
   };
 }
