@@ -13,6 +13,17 @@
 }: let
   cfg = config.remarkable.kernel;
   inherit (lib) mkOption types;
+  # The package set the kernel is built from: this system's own, or with
+  # buildSystem a cross one, whose compiler runs on the build machine.
+  kernelPkgs =
+    if cfg.buildSystem == null
+    then pkgs
+    else
+      import pkgs.path {
+        localSystem = cfg.buildSystem;
+        crossSystem = pkgs.stdenv.hostPlatform;
+        inherit (pkgs) config overlays;
+      };
 in {
   options.remarkable.kernel = {
     version = mkOption {
@@ -35,6 +46,19 @@ in {
       type = types.listOf types.attrs;
       default = [];
       description = "kernelPatches list ({name, patch}) from the device's hardware layer.";
+    };
+    buildSystem = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "x86_64-linux";
+      description = ''
+        Cross-compile the kernel on a machine of this system: the kernel, its
+        modules, the modules of boot.extraModulePackages that build with the
+        kernel's stdenv, and the relinked image. Unset, the kernel is built as
+        the rest of the system is, which on a machine of another architecture
+        means under emulation, and takes many times as long.
+        Only the kernel: the rest still comes from the binary cache.
+      '';
     };
     lockdown = mkOption {
       type = types.bool;
@@ -59,7 +83,7 @@ in {
   };
 
   config = {
-    boot.kernelPackages = pkgs.linuxPackagesFor (pkgs.linuxManualConfig {
+    boot.kernelPackages = kernelPkgs.linuxPackagesFor (kernelPkgs.linuxManualConfig {
       inherit (cfg) version src;
       inherit (cfg) modDirVersion;
       configfile = cfg.configFile;

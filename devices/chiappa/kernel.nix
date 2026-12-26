@@ -28,7 +28,9 @@
   kernel = config.boot.kernelPackages.kernel;
 
   # Only the SDIO IW61x (SD9177) path out of everything NXP's Makefile enables.
-  iw61x = pkgs.stdenv.mkDerivation {
+  # The kernel's stdenv, not this system's: its build tree holds programs for the
+  # machine that built it, which under remarkable.kernel.buildSystem is another one.
+  iw61x = kernel.stdenv.mkDerivation {
     pname = "nxp-mwifiex-iw61x";
     version = "${nxp-mwifiex.shortRev or "unstable"}-${kernel.version}";
     src = nxp-mwifiex;
