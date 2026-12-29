@@ -3,11 +3,11 @@
     "chiappa": {
       "flake": false,
       "locked": {
-        "lastModified": 1798319103,
-        "narHash": "sha256-JHWbLh2enCG+sffRngtvYenSP9lbMTfVL506BG4hUqA=",
+        "lastModified": 1798507865,
+        "narHash": "sha256-IjXsvJXr/VCPVKEgxM3tly6COR3btBk77VA8iGyArwU=",
         "owner": "gitman-101111",
         "repo": "chiappa",
-        "rev": "521df046871cac37313a228c69b4c83b56065bda",
+        "rev": "927a0fc6145887675e46030ba4bbdf88a0204305",
         "type": "github"
       },
       "original": {
@@ -31,11 +31,11 @@
     },
     "nixpkgs": {
       "locked": {
-        "lastModified": 1797460341,
-        "narHash": "sha256-NxW4dvb9hbBje56jymYsBWiG0ychvcbDJknuLDnO7zE=",
+        "lastModified": 1798271609,
+        "narHash": "sha256-RyqXT19cGiIB62mtaHsO+FqelbvC+LbF0q211xQyCxY=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "23bf3288d87fd6d46b0f2ef6e7050b770839f5d6",
+        "rev": "08188e72276848880a783b2a36619fe3766f3173",
         "type": "github"
       },
       "original": {
