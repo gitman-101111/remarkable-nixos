@@ -23,7 +23,7 @@
     name = lib.removeSuffix ".patch" fname;
     patch = builtins.toFile fname (builtins.readFile "${kernelDir}/${fname}");
   };
-  configFile = pkgs.writeText "chiappa-kernel.config" (builtins.readFile "${kernelDir}/config-chiappa-mainline.aarch64");
+  configFile = builtins.toFile "chiappa-kernel.config" (builtins.readFile "${kernelDir}/config-chiappa-mainline.aarch64");
 
   kernel = config.boot.kernelPackages.kernel;
 
